@@ -86,6 +86,14 @@ def list_available_exercises(limit: int = 100) -> list[dict[str, Any]]:
 
 
 @mcp.tool()
+def get_equipment_exercise_gaps(minimum_available: int = 8) -> list[dict[str, Any]]:
+    """Find equipment that may need more exercise options in the library."""
+    _ensure_db()
+    with db.connect() as conn:
+        return db.equipment_exercise_gaps(conn, minimum_available=minimum_available)
+
+
+@mcp.tool()
 def add_or_update_exercise(exercise: dict[str, Any]) -> dict[str, Any]:
     """Add a new exercise option when a workout or log mentions something unknown."""
     _ensure_db()

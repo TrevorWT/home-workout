@@ -57,6 +57,7 @@ The MCP SDK is declared in `pyproject.toml` and is installed by `pip install -e 
 - `add_or_update_equipment`: save equipment from conversation or photos
 - `search_exercises`: find exercise options by muscle, equipment, movement pattern, difficulty
 - `list_available_exercises`: show which exercises are currently usable from stored equipment
+- `get_equipment_exercise_gaps`: find equipment that may need more exercise options added
 - `save_workout_plan`: store a plan generated in conversation
 - `update_workout_plan_status`: mark a saved plan as planned, completed, skipped, or canceled
 - `log_workout`: save what you actually did
@@ -84,6 +85,8 @@ You can also give timing and difficulty feedback naturally:
 > It took 42 minutes. Rows were too easy, curls were about right, and the finisher was too hard.
 
 The assistant should log actual duration, workout notes, perceived difficulty, and exercise-level notes. Future plans can use that feedback to adjust weight, reps, exercise choices, and total volume.
+
+When equipment is added, the assistant should check `get_equipment_exercise_gaps`. If the local library is thin for that equipment, the assistant can look up reputable exercise references, add new exercises, and let `list_available_exercises` decide what is currently usable.
 
 Workout plans, completed workouts, templates, and equipment can also store a `preference_score` and feedback notes. Use a simple 1-5 scale when the user gives a clear signal:
 

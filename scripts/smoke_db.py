@@ -14,6 +14,7 @@ def main() -> None:
             "available_exercises": len(
                 [item for item in db.available_exercises(conn) if item["is_available"]]
             ),
+            "equipment_gap_rows": len(db.equipment_exercise_gaps(conn)),
             "recent_workouts": len(db.recent_workouts(conn)),
             "open_planned_workouts": len(db.recent_planned_workouts(conn)),
             "training_balance": len(db.training_balance(conn)),

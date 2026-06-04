@@ -405,6 +405,50 @@ def available_exercises(conn: sqlite3.Connection, limit: int = 100) -> list[dict
     return response
 
 
+def equipment_exercise_gaps(conn: sqlite3.Connection, minimum_available: int = 8) -> list[dict[str, Any]]:
+    equipment = list_equipment(conn)
+    exercises = rows_to_dicts(conn.execute("SELECT * FROM exercises ORDER BY name"))
+    gaps: list[dict[str, Any]] = []
+    for item in equipment:
+        name = item["name"]
+        if name in {"bodyweight", "floor space"}:
+            continue
+        tokens = _equipment_tokens(name)
+        if item.get("category"):
+            tokens.update(_equipment_tokens(item["category"]))
+        matched = []
+        for exercise in exercises:
+            requirement = (exercise.get("equipment_required") or "").lower()
+            tags = (exercise.get("tags") or "").lower()
+            if any(token in requirement or token in tags for token in tokens):
+                matched.append(exercise)
+        muscles = sorted({exercise["primary_muscle"] for exercise in matched})
+        gaps.append(
+            {
+                "equipment_id": item["id"],
+                "equipment_name": name,
+                "category": item.get("category"),
+                "exercise_count": len(matched),
+                "primary_muscles_covered": muscles,
+                "needs_more_exercises": len(matched) < minimum_available,
+                "suggested_search_query": (
+                    f"{name} home workout exercises strength hypertrophy"
+                    if len(matched) < minimum_available
+                    else None
+                ),
+                "matched_exercises": [
+                    {
+                        "id": exercise["id"],
+                        "name": exercise["name"],
+                        "primary_muscle": exercise["primary_muscle"],
+                    }
+                    for exercise in matched[:20]
+                ],
+            }
+        )
+    return gaps
+
+
 def recent_workouts(conn: sqlite3.Connection, days: int = 21, limit: int = 10) -> list[dict[str, Any]]:
     since = (date.today() - timedelta(days=days)).isoformat()
     workouts = rows_to_dicts(
