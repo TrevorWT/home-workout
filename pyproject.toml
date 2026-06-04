@@ -1,0 +1,22 @@
+[project]
+name = "home-workout-mcp"
+version = "0.1.0"
+description = "Local MCP server for conversational home workout tracking."
+requires-python = ">=3.11"
+dependencies = [
+    "mcp>=1.0.0",
+]
+
+[project.scripts]
+home-workout-init = "home_workout.init_db:main"
+home-workout-mcp = "home_workout.server:main"
+
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+home_workout = ["schema.sql", "seed/*.json"]

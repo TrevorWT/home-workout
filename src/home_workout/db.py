@@ -1,0 +1,545 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterable
+from contextlib import contextmanager
+from datetime import date, datetime, timedelta
+from importlib.resources import files
+from pathlib import Path
+from typing import Any
+
+from .paths import DATA_DIR, DB_PATH
+
+
+def _json(value: Any) -> str | None:
+    if value is None:
+        return None
+    if isinstance(value, str):
+        return value
+    return json.dumps(value, separators=(",", ":"), ensure_ascii=True)
+
+
+def _bool_int(value: Any, default: bool = False) -> int:
+    if value is None:
+        return int(default)
+    return int(bool(value))
+
+
+def row_to_dict(row: sqlite3.Row) -> dict[str, Any]:
+    return {key: row[key] for key in row.keys()}
+
+
+def rows_to_dicts(rows: Iterable[sqlite3.Row]) -> list[dict[str, Any]]:
+    return [row_to_dict(row) for row in rows]
+
+
+@contextmanager
+def connect(db_path: Path = DB_PATH):
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    conn = sqlite3.connect(db_path)
+    conn.row_factory = sqlite3.Row
+    conn.execute("PRAGMA foreign_keys = ON")
+    try:
+        yield conn
+        conn.commit()
+    finally:
+        conn.close()
+
+
+def initialize_database(db_path: Path = DB_PATH) -> None:
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    schema = files("home_workout").joinpath("schema.sql").read_text(encoding="utf-8")
+    with connect(db_path) as conn:
+        conn.executescript(schema)
+        conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
+        seed_equipment(conn)
+        seed_exercises(conn)
+
+
+def seed_equipment(conn: sqlite3.Connection) -> None:
+    payload = files("home_workout").joinpath("seed/equipment.json").read_text(encoding="utf-8")
+    for item in json.loads(payload):
+        upsert_equipment(conn, item)
+
+
+def seed_exercises(conn: sqlite3.Connection) -> None:
+    payload = files("home_workout").joinpath("seed/exercises.json").read_text(encoding="utf-8")
+    for item in json.loads(payload):
+        aliases = item.pop("aliases", [])
+        exercise_id = upsert_exercise(conn, item)
+        for alias in aliases:
+            conn.execute(
+                """
+                INSERT OR IGNORE INTO exercise_aliases (exercise_id, alias)
+                VALUES (?, ?)
+                """,
+                (exercise_id, alias.lower()),
+            )
+
+
+def get_profile(conn: sqlite3.Connection) -> dict[str, Any]:
+    conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
+    return row_to_dict(conn.execute("SELECT * FROM profile WHERE id = 1").fetchone())
+
+
+def update_profile(conn: sqlite3.Connection, fields: dict[str, Any]) -> dict[str, Any]:
+    allowed = {
+        "name",
+        "height",
+        "body_weight",
+        "body_weight_unit",
+        "age",
+        "sex",
+        "experience_level",
+        "goals",
+        "limitations",
+        "preferences",
+        "notes",
+    }
+    updates = {key: _json(value) if key in {"goals", "limitations", "preferences"} else value for key, value in fields.items() if key in allowed}
+    conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
+    if updates:
+        assignments = ", ".join(f"{key} = ?" for key in updates)
+        values = list(updates.values()) + [datetime.utcnow().isoformat(timespec="seconds")]
+        conn.execute(
+            f"UPDATE profile SET {assignments}, updated_at = ? WHERE id = 1",
+            values,
+        )
+    return get_profile(conn)
+
+
+def upsert_equipment(conn: sqlite3.Connection, item: dict[str, Any]) -> dict[str, Any]:
+    name = str(item["name"]).strip().lower()
+    fields = {
+        "name": name,
+        "category": item.get("category"),
+        "min_weight": item.get("min_weight"),
+        "max_weight": item.get("max_weight"),
+        "weight_unit": item.get("weight_unit", "lb"),
+        "increment": item.get("increment"),
+        "quantity": item.get("quantity", 1),
+        "location": item.get("location"),
+        "is_available": _bool_int(item.get("is_available"), True),
+        "source": item.get("source"),
+        "confidence": item.get("confidence"),
+        "notes": item.get("notes"),
+    }
+    conn.execute(
+        """
+        INSERT INTO equipment (
+            name, category, min_weight, max_weight, weight_unit, increment, quantity,
+            location, is_available, source, confidence, notes
+        )
+        VALUES (
+            :name, :category, :min_weight, :max_weight, :weight_unit, :increment,
+            :quantity, :location, :is_available, :source, :confidence, :notes
+        )
+        ON CONFLICT(name) DO UPDATE SET
+            category = COALESCE(excluded.category, equipment.category),
+            min_weight = COALESCE(excluded.min_weight, equipment.min_weight),
+            max_weight = COALESCE(excluded.max_weight, equipment.max_weight),
+            weight_unit = COALESCE(excluded.weight_unit, equipment.weight_unit),
+            increment = COALESCE(excluded.increment, equipment.increment),
+            quantity = COALESCE(excluded.quantity, equipment.quantity),
+            location = COALESCE(excluded.location, equipment.location),
+            is_available = excluded.is_available,
+            source = COALESCE(excluded.source, equipment.source),
+            confidence = COALESCE(excluded.confidence, equipment.confidence),
+            notes = COALESCE(excluded.notes, equipment.notes),
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        fields,
+    )
+    return row_to_dict(conn.execute("SELECT * FROM equipment WHERE name = ?", (name,)).fetchone())
+
+
+def list_equipment(conn: sqlite3.Connection, include_unavailable: bool = False) -> list[dict[str, Any]]:
+    where = "" if include_unavailable else "WHERE is_available = 1"
+    return rows_to_dicts(conn.execute(f"SELECT * FROM equipment {where} ORDER BY category, name"))
+
+
+def upsert_exercise(conn: sqlite3.Connection, item: dict[str, Any]) -> int:
+    name = str(item["name"]).strip().lower()
+    fields = {
+        "name": name,
+        "primary_muscle": item["primary_muscle"],
+        "secondary_muscles": item.get("secondary_muscles"),
+        "movement_pattern": item.get("movement_pattern"),
+        "equipment_required": item.get("equipment_required"),
+        "difficulty": item.get("difficulty"),
+        "instructions": item.get("instructions"),
+        "progression_notes": item.get("progression_notes"),
+        "is_unilateral": _bool_int(item.get("is_unilateral")),
+        "is_bodyweight": _bool_int(item.get("is_bodyweight")),
+        "default_sets": item.get("default_sets"),
+        "default_rep_range": item.get("default_rep_range"),
+        "tags": item.get("tags"),
+    }
+    conn.execute(
+        """
+        INSERT INTO exercises (
+            name, primary_muscle, secondary_muscles, movement_pattern,
+            equipment_required, difficulty, instructions, progression_notes,
+            is_unilateral, is_bodyweight, default_sets, default_rep_range, tags
+        )
+        VALUES (
+            :name, :primary_muscle, :secondary_muscles, :movement_pattern,
+            :equipment_required, :difficulty, :instructions, :progression_notes,
+            :is_unilateral, :is_bodyweight, :default_sets, :default_rep_range, :tags
+        )
+        ON CONFLICT(name) DO UPDATE SET
+            primary_muscle = excluded.primary_muscle,
+            secondary_muscles = excluded.secondary_muscles,
+            movement_pattern = excluded.movement_pattern,
+            equipment_required = excluded.equipment_required,
+            difficulty = excluded.difficulty,
+            instructions = excluded.instructions,
+            progression_notes = excluded.progression_notes,
+            is_unilateral = excluded.is_unilateral,
+            is_bodyweight = excluded.is_bodyweight,
+            default_sets = excluded.default_sets,
+            default_rep_range = excluded.default_rep_range,
+            tags = excluded.tags,
+            updated_at = CURRENT_TIMESTAMP
+        """,
+        fields,
+    )
+    row = conn.execute("SELECT id FROM exercises WHERE name = ?", (name,)).fetchone()
+    return int(row["id"])
+
+
+def find_exercise(conn: sqlite3.Connection, name_or_alias: str) -> dict[str, Any] | None:
+    lookup = name_or_alias.strip().lower()
+    row = conn.execute("SELECT * FROM exercises WHERE name = ?", (lookup,)).fetchone()
+    if row:
+        return row_to_dict(row)
+    row = conn.execute(
+        """
+        SELECT e.* FROM exercise_aliases a
+        JOIN exercises e ON e.id = a.exercise_id
+        WHERE a.alias = ?
+        """,
+        (lookup,),
+    ).fetchone()
+    return row_to_dict(row) if row else None
+
+
+def search_exercises(
+    conn: sqlite3.Connection,
+    muscle: str | None = None,
+    equipment: str | None = None,
+    movement_pattern: str | None = None,
+    difficulty: str | None = None,
+    limit: int = 25,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if muscle:
+        clauses.append("(primary_muscle LIKE ? OR secondary_muscles LIKE ? OR tags LIKE ?)")
+        term = f"%{muscle.lower()}%"
+        params.extend([term, term, term])
+    if equipment:
+        clauses.append("(equipment_required LIKE ? OR is_bodyweight = ?)")
+        params.extend([f"%{equipment.lower()}%", 1 if equipment.lower() == "bodyweight" else -1])
+    if movement_pattern:
+        clauses.append("movement_pattern LIKE ?")
+        params.append(f"%{movement_pattern.lower()}%")
+    if difficulty:
+        clauses.append("difficulty = ?")
+        params.append(difficulty.lower())
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    return rows_to_dicts(
+        conn.execute(
+            f"SELECT * FROM exercises {where} ORDER BY primary_muscle, name LIMIT ?",
+            params,
+        )
+    )
+
+
+def recent_workouts(conn: sqlite3.Connection, days: int = 21, limit: int = 10) -> list[dict[str, Any]]:
+    since = (date.today() - timedelta(days=days)).isoformat()
+    workouts = rows_to_dicts(
+        conn.execute(
+            """
+            SELECT * FROM workouts
+            WHERE workout_date >= ?
+            ORDER BY workout_date DESC, id DESC
+            LIMIT ?
+            """,
+            (since, limit),
+        )
+    )
+    for workout in workouts:
+        workout["entries"] = workout_entries(conn, workout["id"])
+    return workouts
+
+
+def workout_entries(conn: sqlite3.Connection, workout_id: int) -> list[dict[str, Any]]:
+    entries = rows_to_dicts(
+        conn.execute(
+            "SELECT * FROM workout_entries WHERE workout_id = ? ORDER BY order_index, id",
+            (workout_id,),
+        )
+    )
+    for entry in entries:
+        entry["sets"] = rows_to_dicts(
+            conn.execute(
+                "SELECT * FROM performed_sets WHERE workout_entry_id = ? ORDER BY set_number",
+                (entry["id"],),
+            )
+        )
+    return entries
+
+
+def training_balance(conn: sqlite3.Connection, days: int = 14) -> list[dict[str, Any]]:
+    since = (date.today() - timedelta(days=days)).isoformat()
+    return rows_to_dicts(
+        conn.execute(
+            """
+            SELECT
+                COALESCE(e.primary_muscle, 'unknown') AS muscle,
+                MAX(w.workout_date) AS last_trained,
+                COUNT(ps.id) AS sets,
+                SUM(COALESCE(ps.reps, 0)) AS reps,
+                SUM(COALESCE(ps.weight, 0) * COALESCE(ps.reps, 0)) AS volume
+            FROM performed_sets ps
+            JOIN workout_entries we ON we.id = ps.workout_entry_id
+            JOIN workouts w ON w.id = we.workout_id
+            LEFT JOIN exercises e ON e.id = we.exercise_id
+            WHERE w.workout_date >= ?
+            GROUP BY muscle
+            ORDER BY last_trained ASC, sets ASC
+            """,
+            (since,),
+        )
+    )
+
+
+def save_plan(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    conn.execute(
+        """
+        INSERT INTO planned_workouts (workout_date, requested_duration, focus, plan_json, notes)
+        VALUES (?, ?, ?, ?, ?)
+        """,
+        (
+            payload.get("workout_date", date.today().isoformat()),
+            payload.get("requested_duration"),
+            payload.get("focus"),
+            _json(payload.get("plan")),
+            payload.get("notes"),
+        ),
+    )
+    plan_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+    return row_to_dict(conn.execute("SELECT * FROM planned_workouts WHERE id = ?", (plan_id,)).fetchone())
+
+
+def log_workout(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    conn.execute(
+        """
+        INSERT INTO workouts (
+            workout_date, duration_minutes, focus, status, energy_level, soreness, notes
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            payload.get("workout_date", date.today().isoformat()),
+            payload.get("duration_minutes"),
+            payload.get("focus"),
+            payload.get("status", "completed"),
+            payload.get("energy_level"),
+            payload.get("soreness"),
+            payload.get("notes"),
+        ),
+    )
+    workout_id = int(conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+    for order_index, exercise_payload in enumerate(payload.get("exercises", []), start=1):
+        exercise_name = exercise_payload.get("name") or exercise_payload.get("exercise_name")
+        exercise = find_exercise(conn, exercise_name) if exercise_name else None
+        exercise_id = exercise["id"] if exercise else None
+        canonical_name = exercise["name"] if exercise else str(exercise_name).strip().lower()
+        if not exercise and exercise_payload.get("primary_muscle"):
+            exercise_id = upsert_exercise(
+                conn,
+                {
+                    "name": canonical_name,
+                    "primary_muscle": exercise_payload["primary_muscle"],
+                    "secondary_muscles": exercise_payload.get("secondary_muscles"),
+                    "equipment_required": exercise_payload.get("equipment_required"),
+                    "movement_pattern": exercise_payload.get("movement_pattern"),
+                    "difficulty": exercise_payload.get("difficulty"),
+                },
+            )
+        sets = exercise_payload.get("sets", [])
+        conn.execute(
+            """
+            INSERT INTO workout_entries (
+                workout_id, exercise_id, exercise_name, order_index, sets_planned,
+                sets_completed, notes
+            )
+            VALUES (?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                workout_id,
+                exercise_id,
+                canonical_name,
+                order_index,
+                exercise_payload.get("sets_planned"),
+                exercise_payload.get("sets_completed", len(sets)),
+                exercise_payload.get("notes"),
+            ),
+        )
+        entry_id = int(conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"])
+        for set_number, set_payload in enumerate(sets, start=1):
+            conn.execute(
+                """
+                INSERT INTO performed_sets (
+                    workout_entry_id, set_number, weight, weight_unit, reps,
+                    duration_seconds, distance, rpe, rir, is_warmup, notes
+                )
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    entry_id,
+                    set_payload.get("set_number", set_number),
+                    set_payload.get("weight"),
+                    set_payload.get("weight_unit", "lb"),
+                    set_payload.get("reps"),
+                    set_payload.get("duration_seconds"),
+                    set_payload.get("distance"),
+                    set_payload.get("rpe"),
+                    set_payload.get("rir"),
+                    _bool_int(set_payload.get("is_warmup")),
+                    set_payload.get("notes"),
+                ),
+            )
+    if payload.get("planned_workout_id"):
+        conn.execute(
+            "UPDATE planned_workouts SET completed_workout_id = ? WHERE id = ?",
+            (workout_id, payload["planned_workout_id"]),
+        )
+    workout = row_to_dict(conn.execute("SELECT * FROM workouts WHERE id = ?", (workout_id,)).fetchone())
+    workout["entries"] = workout_entries(conn, workout_id)
+    return workout
+
+
+def save_template(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    conn.execute(
+        """
+        INSERT INTO workout_templates (
+            name, source_url, source_name, focus, duration_minutes,
+            equipment_needed, template_json, notes
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        ON CONFLICT(name) DO UPDATE SET
+            source_url = COALESCE(excluded.source_url, workout_templates.source_url),
+            source_name = COALESCE(excluded.source_name, workout_templates.source_name),
+            focus = COALESCE(excluded.focus, workout_templates.focus),
+            duration_minutes = COALESCE(excluded.duration_minutes, workout_templates.duration_minutes),
+            equipment_needed = COALESCE(excluded.equipment_needed, workout_templates.equipment_needed),
+            template_json = excluded.template_json,
+            notes = COALESCE(excluded.notes, workout_templates.notes)
+        """,
+        (
+            payload["name"].strip().lower(),
+            payload.get("source_url"),
+            payload.get("source_name"),
+            payload.get("focus"),
+            payload.get("duration_minutes"),
+            _json(payload.get("equipment_needed")),
+            _json(payload.get("template")),
+            payload.get("notes"),
+        ),
+    )
+    return row_to_dict(conn.execute("SELECT * FROM workout_templates WHERE name = ?", (payload["name"].strip().lower(),)).fetchone())
+
+
+def list_templates(
+    conn: sqlite3.Connection,
+    focus: str | None = None,
+    equipment: str | None = None,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    clauses: list[str] = []
+    params: list[Any] = []
+    if focus:
+        clauses.append("focus LIKE ?")
+        params.append(f"%{focus.lower()}%")
+    if equipment:
+        clauses.append("equipment_needed LIKE ?")
+        params.append(f"%{equipment.lower()}%")
+    where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+    params.append(limit)
+    return rows_to_dicts(
+        conn.execute(
+            f"SELECT * FROM workout_templates {where} ORDER BY last_used_at DESC, created_at DESC LIMIT ?",
+            params,
+        )
+    )
+
+
+def metrics(conn: sqlite3.Connection, days: int = 30, exercise: str | None = None) -> dict[str, Any]:
+    since = (date.today() - timedelta(days=days)).isoformat()
+    summary = row_to_dict(
+        conn.execute(
+            """
+            SELECT
+                COUNT(DISTINCT w.id) AS workout_count,
+                COUNT(ps.id) AS total_sets,
+                SUM(COALESCE(ps.reps, 0)) AS total_reps,
+                SUM(COALESCE(ps.weight, 0) * COALESCE(ps.reps, 0)) AS total_volume
+            FROM workouts w
+            LEFT JOIN workout_entries we ON we.workout_id = w.id
+            LEFT JOIN performed_sets ps ON ps.workout_entry_id = we.id
+            WHERE w.workout_date >= ?
+            """,
+            (since,),
+        ).fetchone()
+    )
+    response: dict[str, Any] = {
+        "days": days,
+        "summary": summary,
+        "training_balance": training_balance(conn, days),
+    }
+    if exercise:
+        found = find_exercise(conn, exercise)
+        exercise_name = found["name"] if found else exercise.strip().lower()
+        response["exercise_history"] = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT
+                    w.workout_date,
+                    we.exercise_name,
+                    ps.set_number,
+                    ps.weight,
+                    ps.weight_unit,
+                    ps.reps,
+                    ps.rpe,
+                    ps.rir,
+                    (COALESCE(ps.weight, 0) * COALESCE(ps.reps, 0)) AS volume
+                FROM performed_sets ps
+                JOIN workout_entries we ON we.id = ps.workout_entry_id
+                JOIN workouts w ON w.id = we.workout_id
+                WHERE we.exercise_name = ?
+                ORDER BY w.workout_date DESC, we.id DESC, ps.set_number
+                LIMIT 50
+                """,
+                (exercise_name,),
+            )
+        )
+        response["best_sets"] = rows_to_dicts(
+            conn.execute(
+                """
+                SELECT
+                    MAX(weight) AS max_weight,
+                    MAX(reps) AS max_reps,
+                    MAX(COALESCE(weight, 0) * COALESCE(reps, 0)) AS max_volume_set
+                FROM performed_sets ps
+                JOIN workout_entries we ON we.id = ps.workout_entry_id
+                WHERE we.exercise_name = ?
+                """,
+                (exercise_name,),
+            )
+        )
+    return response

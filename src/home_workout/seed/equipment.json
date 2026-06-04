@@ -1,0 +1,18 @@
+[
+  {
+    "name": "bodyweight",
+    "category": "bodyweight",
+    "is_available": true,
+    "source": "seed",
+    "confidence": "high",
+    "notes": "Always available."
+  },
+  {
+    "name": "floor space",
+    "category": "space",
+    "is_available": true,
+    "source": "seed",
+    "confidence": "high",
+    "notes": "For mobility, core work, push-ups, and bodyweight exercises."
+  }
+]
