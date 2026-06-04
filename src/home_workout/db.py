@@ -52,9 +52,71 @@ def initialize_database(db_path: Path = DB_PATH) -> None:
     schema = files("home_workout").joinpath("schema.sql").read_text(encoding="utf-8")
     with connect(db_path) as conn:
         conn.executescript(schema)
+        migrate_database(conn)
         conn.execute("INSERT OR IGNORE INTO profile (id) VALUES (1)")
         seed_equipment(conn)
         seed_exercises(conn)
+
+
+def migrate_database(conn: sqlite3.Connection) -> None:
+    equipment_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(equipment)").fetchall()
+    }
+    if "preference_score" not in equipment_columns:
+        conn.execute("ALTER TABLE equipment ADD COLUMN preference_score INTEGER")
+    if "preference_notes" not in equipment_columns:
+        conn.execute("ALTER TABLE equipment ADD COLUMN preference_notes TEXT")
+
+    workout_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(workouts)").fetchall()
+    }
+    if "perceived_difficulty" not in workout_columns:
+        conn.execute("ALTER TABLE workouts ADD COLUMN perceived_difficulty TEXT")
+    if "readiness" not in workout_columns:
+        conn.execute("ALTER TABLE workouts ADD COLUMN readiness TEXT")
+    if "preference_score" not in workout_columns:
+        conn.execute("ALTER TABLE workouts ADD COLUMN preference_score INTEGER")
+    if "feedback_notes" not in workout_columns:
+        conn.execute("ALTER TABLE workouts ADD COLUMN feedback_notes TEXT")
+
+    planned_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(planned_workouts)").fetchall()
+    }
+    if "estimated_duration_minutes" not in planned_columns:
+        conn.execute("ALTER TABLE planned_workouts ADD COLUMN estimated_duration_minutes INTEGER")
+    if "status" not in planned_columns:
+        conn.execute("ALTER TABLE planned_workouts ADD COLUMN status TEXT NOT NULL DEFAULT 'planned'")
+    if "completed_at" not in planned_columns:
+        conn.execute("ALTER TABLE planned_workouts ADD COLUMN completed_at TEXT")
+    if "skipped_at" not in planned_columns:
+        conn.execute("ALTER TABLE planned_workouts ADD COLUMN skipped_at TEXT")
+    if "preference_score" not in planned_columns:
+        conn.execute("ALTER TABLE planned_workouts ADD COLUMN preference_score INTEGER")
+    if "feedback_notes" not in planned_columns:
+        conn.execute("ALTER TABLE planned_workouts ADD COLUMN feedback_notes TEXT")
+    conn.execute(
+        """
+        UPDATE planned_workouts
+        SET status = 'completed',
+            completed_at = COALESCE(completed_at, CURRENT_TIMESTAMP)
+        WHERE completed_workout_id IS NOT NULL
+          AND status = 'planned'
+        """
+    )
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_planned_workouts_status ON planned_workouts(status)")
+    conn.execute("CREATE INDEX IF NOT EXISTS idx_planned_workouts_date ON planned_workouts(workout_date)")
+
+    template_columns = {
+        row["name"]
+        for row in conn.execute("PRAGMA table_info(workout_templates)").fetchall()
+    }
+    if "preference_score" not in template_columns:
+        conn.execute("ALTER TABLE workout_templates ADD COLUMN preference_score INTEGER")
+    if "feedback_notes" not in template_columns:
+        conn.execute("ALTER TABLE workout_templates ADD COLUMN feedback_notes TEXT")
 
 
 def seed_equipment(conn: sqlite3.Connection) -> None:
@@ -123,17 +185,21 @@ def upsert_equipment(conn: sqlite3.Connection, item: dict[str, Any]) -> dict[str
         "is_available": _bool_int(item.get("is_available"), True),
         "source": item.get("source"),
         "confidence": item.get("confidence"),
+        "preference_score": item.get("preference_score"),
+        "preference_notes": item.get("preference_notes"),
         "notes": item.get("notes"),
     }
     conn.execute(
         """
         INSERT INTO equipment (
             name, category, min_weight, max_weight, weight_unit, increment, quantity,
-            location, is_available, source, confidence, notes
+            location, is_available, source, confidence, preference_score,
+            preference_notes, notes
         )
         VALUES (
             :name, :category, :min_weight, :max_weight, :weight_unit, :increment,
-            :quantity, :location, :is_available, :source, :confidence, :notes
+            :quantity, :location, :is_available, :source, :confidence,
+            :preference_score, :preference_notes, :notes
         )
         ON CONFLICT(name) DO UPDATE SET
             category = COALESCE(excluded.category, equipment.category),
@@ -146,6 +212,8 @@ def upsert_equipment(conn: sqlite3.Connection, item: dict[str, Any]) -> dict[str
             is_available = excluded.is_available,
             source = COALESCE(excluded.source, equipment.source),
             confidence = COALESCE(excluded.confidence, equipment.confidence),
+            preference_score = COALESCE(excluded.preference_score, equipment.preference_score),
+            preference_notes = COALESCE(excluded.preference_notes, equipment.preference_notes),
             notes = COALESCE(excluded.notes, equipment.notes),
             updated_at = CURRENT_TIMESTAMP
         """,
@@ -276,6 +344,31 @@ def recent_workouts(conn: sqlite3.Connection, days: int = 21, limit: int = 10) -
     return workouts
 
 
+def recent_planned_workouts(
+    conn: sqlite3.Connection,
+    days: int = 21,
+    include_closed: bool = False,
+    limit: int = 10,
+) -> list[dict[str, Any]]:
+    since = (date.today() - timedelta(days=days)).isoformat()
+    clauses = ["workout_date >= ?"]
+    params: list[Any] = [since]
+    if not include_closed:
+        clauses.append("status = 'planned'")
+    params.append(limit)
+    return rows_to_dicts(
+        conn.execute(
+            f"""
+            SELECT * FROM planned_workouts
+            WHERE {' AND '.join(clauses)}
+            ORDER BY workout_date DESC, id DESC
+            LIMIT ?
+            """,
+            params,
+        )
+    )
+
+
 def workout_entries(conn: sqlite3.Connection, workout_id: int) -> list[dict[str, Any]]:
     entries = rows_to_dicts(
         conn.execute(
@@ -320,14 +413,21 @@ def training_balance(conn: sqlite3.Connection, days: int = 14) -> list[dict[str,
 def save_plan(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
     conn.execute(
         """
-        INSERT INTO planned_workouts (workout_date, requested_duration, focus, plan_json, notes)
-        VALUES (?, ?, ?, ?, ?)
+        INSERT INTO planned_workouts (
+            workout_date, requested_duration, estimated_duration_minutes,
+            focus, status, plan_json, preference_score, feedback_notes, notes
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             payload.get("workout_date", date.today().isoformat()),
             payload.get("requested_duration"),
+            payload.get("estimated_duration_minutes") or payload.get("estimated_duration"),
             payload.get("focus"),
+            payload.get("status", "planned"),
             _json(payload.get("plan")),
+            payload.get("preference_score"),
+            payload.get("feedback_notes"),
             payload.get("notes"),
         ),
     )
@@ -335,21 +435,57 @@ def save_plan(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, An
     return row_to_dict(conn.execute("SELECT * FROM planned_workouts WHERE id = ?", (plan_id,)).fetchone())
 
 
+def update_plan_status(
+    conn: sqlite3.Connection,
+    planned_workout_id: int,
+    status: str,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    allowed = {"planned", "completed", "skipped", "canceled"}
+    if status not in allowed:
+        raise ValueError(f"status must be one of: {', '.join(sorted(allowed))}")
+    completed_at = "CURRENT_TIMESTAMP" if status == "completed" else "completed_at"
+    skipped_at = "CURRENT_TIMESTAMP" if status in {"skipped", "canceled"} else "skipped_at"
+    conn.execute(
+        f"""
+        UPDATE planned_workouts
+        SET status = ?,
+            completed_at = {completed_at},
+            skipped_at = {skipped_at},
+            notes = COALESCE(?, notes)
+        WHERE id = ?
+        """,
+        (status, notes, planned_workout_id),
+    )
+    row = conn.execute(
+        "SELECT * FROM planned_workouts WHERE id = ?",
+        (planned_workout_id,),
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"planned workout {planned_workout_id} was not found")
+    return row_to_dict(row)
+
+
 def log_workout(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
     conn.execute(
         """
         INSERT INTO workouts (
-            workout_date, duration_minutes, focus, status, energy_level, soreness, notes
+            workout_date, duration_minutes, focus, status, energy_level, soreness,
+            perceived_difficulty, readiness, preference_score, feedback_notes, notes
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         """,
         (
             payload.get("workout_date", date.today().isoformat()),
-            payload.get("duration_minutes"),
+            payload.get("duration_minutes") or payload.get("actual_duration_minutes"),
             payload.get("focus"),
             payload.get("status", "completed"),
             payload.get("energy_level"),
             payload.get("soreness"),
+            payload.get("perceived_difficulty"),
+            payload.get("readiness"),
+            payload.get("preference_score"),
+            payload.get("feedback_notes"),
             payload.get("notes"),
         ),
     )
@@ -416,7 +552,13 @@ def log_workout(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, 
             )
     if payload.get("planned_workout_id"):
         conn.execute(
-            "UPDATE planned_workouts SET completed_workout_id = ? WHERE id = ?",
+            """
+            UPDATE planned_workouts
+            SET completed_workout_id = ?,
+                status = 'completed',
+                completed_at = CURRENT_TIMESTAMP
+            WHERE id = ?
+            """,
             (workout_id, payload["planned_workout_id"]),
         )
     workout = row_to_dict(conn.execute("SELECT * FROM workouts WHERE id = ?", (workout_id,)).fetchone())
@@ -429,9 +571,9 @@ def save_template(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str
         """
         INSERT INTO workout_templates (
             name, source_url, source_name, focus, duration_minutes,
-            equipment_needed, template_json, notes
+            equipment_needed, template_json, preference_score, feedback_notes, notes
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT(name) DO UPDATE SET
             source_url = COALESCE(excluded.source_url, workout_templates.source_url),
             source_name = COALESCE(excluded.source_name, workout_templates.source_name),
@@ -439,6 +581,8 @@ def save_template(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str
             duration_minutes = COALESCE(excluded.duration_minutes, workout_templates.duration_minutes),
             equipment_needed = COALESCE(excluded.equipment_needed, workout_templates.equipment_needed),
             template_json = excluded.template_json,
+            preference_score = COALESCE(excluded.preference_score, workout_templates.preference_score),
+            feedback_notes = COALESCE(excluded.feedback_notes, workout_templates.feedback_notes),
             notes = COALESCE(excluded.notes, workout_templates.notes)
         """,
         (
@@ -449,6 +593,8 @@ def save_template(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str
             payload.get("duration_minutes"),
             _json(payload.get("equipment_needed")),
             _json(payload.get("template")),
+            payload.get("preference_score"),
+            payload.get("feedback_notes"),
             payload.get("notes"),
         ),
     )
@@ -479,6 +625,29 @@ def list_templates(
     )
 
 
+def log_body_metric(conn: sqlite3.Connection, payload: dict[str, Any]) -> dict[str, Any]:
+    conn.execute(
+        """
+        INSERT INTO body_metrics (
+            metric_date, body_weight, body_weight_unit, waist, chest, arms, legs, notes
+        )
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+        """,
+        (
+            payload.get("metric_date", date.today().isoformat()),
+            payload.get("body_weight"),
+            payload.get("body_weight_unit", "lb"),
+            payload.get("waist"),
+            payload.get("chest"),
+            payload.get("arms"),
+            payload.get("legs"),
+            payload.get("notes"),
+        ),
+    )
+    metric_id = conn.execute("SELECT last_insert_rowid() AS id").fetchone()["id"]
+    return row_to_dict(conn.execute("SELECT * FROM body_metrics WHERE id = ?", (metric_id,)).fetchone())
+
+
 def metrics(conn: sqlite3.Connection, days: int = 30, exercise: str | None = None) -> dict[str, Any]:
     since = (date.today() - timedelta(days=days)).isoformat()
     summary = row_to_dict(
@@ -501,6 +670,17 @@ def metrics(conn: sqlite3.Connection, days: int = 30, exercise: str | None = Non
         "days": days,
         "summary": summary,
         "training_balance": training_balance(conn, days),
+        "body_metrics": rows_to_dicts(
+            conn.execute(
+                """
+                SELECT * FROM body_metrics
+                WHERE metric_date >= ?
+                ORDER BY metric_date DESC, id DESC
+                LIMIT 30
+                """,
+                (since,),
+            )
+        ),
     }
     if exercise:
         found = find_exercise(conn, exercise)

@@ -29,6 +29,8 @@ CREATE TABLE IF NOT EXISTS equipment (
     is_available INTEGER NOT NULL DEFAULT 1,
     source TEXT,
     confidence TEXT,
+    preference_score INTEGER,
+    preference_notes TEXT,
     notes TEXT,
     updated_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -65,6 +67,10 @@ CREATE TABLE IF NOT EXISTS workouts (
     status TEXT NOT NULL DEFAULT 'completed',
     energy_level TEXT,
     soreness TEXT,
+    perceived_difficulty TEXT,
+    readiness TEXT,
+    preference_score INTEGER,
+    feedback_notes TEXT,
     notes TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -99,9 +105,15 @@ CREATE TABLE IF NOT EXISTS planned_workouts (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     workout_date TEXT NOT NULL,
     requested_duration INTEGER,
+    estimated_duration_minutes INTEGER,
     focus TEXT,
+    status TEXT NOT NULL DEFAULT 'planned',
     plan_json TEXT NOT NULL,
     completed_workout_id INTEGER REFERENCES workouts(id) ON DELETE SET NULL,
+    completed_at TEXT,
+    skipped_at TEXT,
+    preference_score INTEGER,
+    feedback_notes TEXT,
     notes TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP
 );
@@ -115,6 +127,8 @@ CREATE TABLE IF NOT EXISTS workout_templates (
     duration_minutes INTEGER,
     equipment_needed TEXT,
     template_json TEXT NOT NULL,
+    preference_score INTEGER,
+    feedback_notes TEXT,
     notes TEXT,
     last_used_at TEXT,
     created_at TEXT NOT NULL DEFAULT CURRENT_TIMESTAMP

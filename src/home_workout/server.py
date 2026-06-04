@@ -23,6 +23,7 @@ def get_context_for_workout(days: int = 21, template_limit: int = 8) -> dict[str
             "profile": db.get_profile(conn),
             "equipment": db.list_equipment(conn),
             "recent_workouts": db.recent_workouts(conn, days=days),
+            "open_planned_workouts": db.recent_planned_workouts(conn, days=days),
             "training_balance": db.training_balance(conn, days=days),
             "saved_templates": db.list_templates(conn, limit=template_limit),
         }
@@ -99,6 +100,18 @@ def save_workout_plan(plan: dict[str, Any]) -> dict[str, Any]:
 
 
 @mcp.tool()
+def update_workout_plan_status(
+    planned_workout_id: int,
+    status: str,
+    notes: str | None = None,
+) -> dict[str, Any]:
+    """Mark a saved workout plan as planned, completed, skipped, or canceled."""
+    _ensure_db()
+    with db.connect() as conn:
+        return db.update_plan_status(conn, planned_workout_id, status, notes=notes)
+
+
+@mcp.tool()
 def log_workout(workout: dict[str, Any]) -> dict[str, Any]:
     """Log a completed workout from assistant-parsed conversational details."""
     _ensure_db()
@@ -112,6 +125,14 @@ def get_metrics(days: int = 30, exercise: str | None = None) -> dict[str, Any]:
     _ensure_db()
     with db.connect() as conn:
         return db.metrics(conn, days=days, exercise=exercise)
+
+
+@mcp.tool()
+def log_body_metric(metric: dict[str, Any]) -> dict[str, Any]:
+    """Log body weight or measurement changes over time."""
+    _ensure_db()
+    with db.connect() as conn:
+        return db.log_body_metric(conn, metric)
 
 
 @mcp.tool()
