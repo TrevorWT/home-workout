@@ -1,0 +1,3 @@
+[console_scripts]
+home-workout-init = home_workout.init_db:main
+home-workout-mcp = home_workout.server:main

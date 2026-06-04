@@ -1,0 +1,16 @@
+README.md
+pyproject.toml
+src/home_workout/__init__.py
+src/home_workout/db.py
+src/home_workout/init_db.py
+src/home_workout/paths.py
+src/home_workout/schema.sql
+src/home_workout/server.py
+src/home_workout/seed/equipment.json
+src/home_workout/seed/exercises.json
+src/home_workout_mcp.egg-info/PKG-INFO
+src/home_workout_mcp.egg-info/SOURCES.txt
+src/home_workout_mcp.egg-info/dependency_links.txt
+src/home_workout_mcp.egg-info/entry_points.txt
+src/home_workout_mcp.egg-info/requires.txt
+src/home_workout_mcp.egg-info/top_level.txt

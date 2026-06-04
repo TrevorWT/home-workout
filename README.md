@@ -6,10 +6,12 @@ The app stores everything in a local SQLite database. Codex uses the MCP tools a
 
 ## Setup
 
-```powershell
-python -m venv .venv
-.\.venv\Scripts\python -m pip install -e .
-.\.venv\Scripts\python -m home_workout.init_db
+Git Bash:
+
+```bash
+py -m venv .venv
+./.venv/Scripts/python.exe -m pip install -e .
+./.venv/Scripts/python.exe -m home_workout.init_db
 ```
 
 This creates:
@@ -20,9 +22,8 @@ data/home_workout.db
 
 To validate the local database layer:
 
-```powershell
-$env:PYTHONPATH = "src"
-.\.venv\Scripts\python scripts\smoke_db.py
+```bash
+PYTHONPATH=src ./.venv/Scripts/python.exe scripts/smoke_db.py
 ```
 
 Expected first-run output should show seed data and no workout history:
