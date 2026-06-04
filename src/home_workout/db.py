@@ -326,6 +326,85 @@ def search_exercises(
     )
 
 
+def _equipment_tokens(name: str) -> set[str]:
+    value = name.lower().strip()
+    tokens = {value}
+    if value.endswith("s"):
+        tokens.add(value[:-1])
+    synonyms = {
+        "dumbbell": {"dumbbell", "dumbbells", "adjustable dumbbell", "adjustable dumbbells"},
+        "dumbbells": {"dumbbell", "dumbbells", "adjustable dumbbell", "adjustable dumbbells"},
+        "adjustable dumbbell": {"dumbbell", "dumbbells", "adjustable dumbbell", "adjustable dumbbells"},
+        "adjustable dumbbells": {"dumbbell", "dumbbells", "adjustable dumbbell", "adjustable dumbbells"},
+        "kettlebell": {"kettlebell", "kettlebells"},
+        "kettlebells": {"kettlebell", "kettlebells"},
+        "resistance band": {"resistance band", "resistance bands", "band", "bands"},
+        "resistance bands": {"resistance band", "resistance bands", "band", "bands"},
+        "band": {"resistance band", "resistance bands", "band", "bands"},
+        "bands": {"resistance band", "resistance bands", "band", "bands"},
+        "bench": {"bench", "flat bench", "adjustable bench", "incline bench"},
+        "pull-up bar": {"pull-up bar", "pullup bar", "chin-up bar"},
+    }
+    for key, values in synonyms.items():
+        if key in value:
+            tokens.update(values)
+    return tokens
+
+
+def _requirement_options(requirement: str) -> list[set[str]]:
+    normalized = requirement.lower().replace(" or ", "|").replace("/", "|")
+    options: list[set[str]] = []
+    for option in normalized.split("|"):
+        parts = {
+            part.strip()
+            for part in option.split(",")
+            if part.strip()
+        }
+        if parts:
+            options.append(parts)
+    return options
+
+
+def available_exercises(conn: sqlite3.Connection, limit: int = 100) -> list[dict[str, Any]]:
+    available_names = set()
+    for item in list_equipment(conn):
+        available_names.update(_equipment_tokens(item["name"]))
+        if item.get("category"):
+            available_names.update(_equipment_tokens(item["category"]))
+
+    exercises = rows_to_dicts(
+        conn.execute(
+            "SELECT * FROM exercises ORDER BY primary_muscle, name LIMIT ?",
+            (limit,),
+        )
+    )
+    response: list[dict[str, Any]] = []
+    for exercise in exercises:
+        requirement = exercise.get("equipment_required") or ""
+        options = _requirement_options(requirement)
+        is_available = bool(exercise.get("is_bodyweight"))
+        matched_requirements: list[str] = []
+        missing_requirements: list[str] = []
+
+        for option in options:
+            matched = sorted(req for req in option if req in available_names)
+            missing = sorted(req for req in option if req not in available_names)
+            if option and not missing:
+                is_available = True
+                matched_requirements = matched
+                missing_requirements = []
+                break
+            if not matched_requirements:
+                matched_requirements = matched
+                missing_requirements = missing
+
+        exercise["is_available"] = int(is_available)
+        exercise["matched_requirements"] = matched_requirements
+        exercise["missing_requirements"] = [] if is_available else missing_requirements
+        response.append(exercise)
+    return response
+
+
 def recent_workouts(conn: sqlite3.Connection, days: int = 21, limit: int = 10) -> list[dict[str, Any]]:
     since = (date.today() - timedelta(days=days)).isoformat()
     workouts = rows_to_dicts(

@@ -11,6 +11,9 @@ def main() -> None:
         context = {
             "equipment": equipment_count,
             "exercises": exercise_count,
+            "available_exercises": len(
+                [item for item in db.available_exercises(conn) if item["is_available"]]
+            ),
             "recent_workouts": len(db.recent_workouts(conn)),
             "open_planned_workouts": len(db.recent_planned_workouts(conn)),
             "training_balance": len(db.training_balance(conn)),

@@ -22,6 +22,9 @@ def get_context_for_workout(days: int = 21, template_limit: int = 8) -> dict[str
         return {
             "profile": db.get_profile(conn),
             "equipment": db.list_equipment(conn),
+            "available_exercises": [
+                item for item in db.available_exercises(conn) if item["is_available"]
+            ],
             "recent_workouts": db.recent_workouts(conn, days=days),
             "open_planned_workouts": db.recent_planned_workouts(conn, days=days),
             "training_balance": db.training_balance(conn, days=days),
@@ -72,6 +75,14 @@ def search_exercises(
             difficulty=difficulty,
             limit=limit,
         )
+
+
+@mcp.tool()
+def list_available_exercises(limit: int = 100) -> list[dict[str, Any]]:
+    """List exercises matched against currently available equipment."""
+    _ensure_db()
+    with db.connect() as conn:
+        return db.available_exercises(conn, limit=limit)
 
 
 @mcp.tool()

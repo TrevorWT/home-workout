@@ -56,6 +56,7 @@ The MCP SDK is declared in `pyproject.toml` and is installed by `pip install -e 
 - `update_profile`: save goals, body stats, limitations, preferences
 - `add_or_update_equipment`: save equipment from conversation or photos
 - `search_exercises`: find exercise options by muscle, equipment, movement pattern, difficulty
+- `list_available_exercises`: show which exercises are currently usable from stored equipment
 - `save_workout_plan`: store a plan generated in conversation
 - `update_workout_plan_status`: mark a saved plan as planned, completed, skipped, or canceled
 - `log_workout`: save what you actually did
